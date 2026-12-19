@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dawn Mail Run — a little flight game</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%E2%9C%88%EF%B8%8F%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<canvas id="scene"></canvas>
+<canvas id="hud"></canvas>
+
+<div id="title" class="overlay">
+  <div class="card">
+    <h1>DAWN&nbsp;MAIL&nbsp;RUN</h1>
+    <p class="tag">One little plane, one sack of letters, and the whole archipelago waking up.
+    Thread the rings, drop the mail, mind your fuel — and bring her home before breakfast.</p>
+    <div class="controls">
+      <div><span>Mouse / Arrow keys</span> pitch &amp; roll</div>
+      <div><span>W / S</span> throttle up / down</div>
+      <div><span>A / D</span> rudder</div>
+      <div><span>Space</span> drop the mail crate</div>
+      <div><span>C</span> chase / cockpit camera</div>
+      <div><span>R</span> restart sortie &nbsp;·&nbsp; <span>P</span> pause &nbsp;·&nbsp; <span>M</span> mute</div>
+    </div>
+    <button id="startBtn">Start the engine</button>
+    <p class="fine">Best with keyboard and mouse on a desktop. Sound on, if you like.</p>
+  </div>
+</div>
+
+<div id="banner" class="hidden">
+  <div id="bannerTitle"></div>
+  <div id="bannerSub"></div>
+</div>
+
+<div id="endcard" class="overlay hidden">
+  <div class="card">
+    <h1 id="endTitle">Sortie complete</h1>
+    <p class="tag" id="endText"></p>
+    <div id="endStats"></div>
+    <button id="againBtn">Fly it again</button>
+  </div>
+</div>
+
+<div id="paused" class="overlay hidden">
+  <div class="card slim">
+    <h1>Paused</h1>
+    <p class="tag">The kettle is on. Press P to keep flying.</p>
+  </div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
