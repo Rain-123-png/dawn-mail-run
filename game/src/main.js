@@ -1,406 +1,391 @@
-// main.js — boots Dawn Mail Run: renderer, world, plane, missions, HUD,
-// cameras (chase and cockpit), particles, and the game-state flow from
-// title screen to final grade. Also handles ?pose= screenshot framings.
-import * as THREE from '../vendor/three.module.min.js';
-import { buildWorld, RUNWAYS, DROP_RAFT, groundHeight } from './terrain.js';
+// main.js — boot, cameras, particles and the game-state flow for
+// Dawn Mail Run: title attract orbit -> flying -> paused / finished /
+// crashed. Also composes the ?pose= screenshot framings, which freeze real
+// gameplay (same renderer, same HUD) at a chosen moment.
+
+import * as THREE from 'three';
+import { buildWorld, groundHeight, surfaceAt, RUNWAYS } from './terrain.js';
 import { buildSky } from './sky.js';
 import { buildAircraft } from './aircraft.js';
-import { createFlight } from './flight-model.js';
 import { createMissions } from './missions.js';
+import { createFlightState, stepFlight, GEAR_HEIGHT } from './flight-model.js';
 import { createInput } from './input.js';
 import { createHud } from './hud.js';
 import { createAudio } from './audio.js';
 
-const canvas = document.getElementById('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-renderer.setSize(window.innerWidth, window.innerHeight);
+const container = document.getElementById('scene');
+const hudCanvas = document.getElementById('hud');
+const titleCard = document.getElementById('title-card');
+const pauseCard = document.getElementById('pause-card');
+const endCard = document.getElementById('end-card');
+const banner = document.getElementById('banner');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
+container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 9000);
-
-const world = buildWorld(scene);
+const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.1, 14000);
 const sky = buildSky(scene);
-const aircraft = buildAircraft();
-scene.add(aircraft.group);
-const flight = createFlight();
-const hud = createHud(document.getElementById('hud'));
+const world = buildWorld(scene);
+const aircraft = buildAircraft(scene);
+const missions = createMissions(scene);
+const hud = createHud(hudCanvas);
+const input = createInput(window);
 const audio = createAudio();
 
-const titleEl = document.getElementById('title');
-const bannerEl = document.getElementById('banner');
-const bannerTitle = document.getElementById('bannerTitle');
-const bannerSub = document.getElementById('bannerSub');
-const endEl = document.getElementById('endcard');
-const pausedEl = document.getElementById('paused');
-let bannerTimer = 0;
+const START = {
+  x: RUNWAYS[0].x - 105,
+  y: RUNWAYS[0].elev + GEAR_HEIGHT,
+  z: RUNWAYS[0].z,
+  heading: Math.PI / 2,
+};
+let flight = createFlightState(START);
+let mode = 'title'; // title | flying | paused | finished | crashed
+let cameraMode = 'chase'; // chase | cockpit
+let bannerUntil = 0;
+const poseName = new URLSearchParams(location.search).get('pose');
+const poseMode = ['cover', 'cockpit', 'harbour', 'landing'].includes(poseName);
 
-function showBanner(title, sub) {
-  bannerTitle.textContent = title;
-  bannerSub.textContent = sub ?? '';
-  bannerEl.classList.remove('hidden');
-  bannerEl.style.animation = 'none';
-  void bannerEl.offsetWidth; // restart the entrance animation
-  bannerEl.style.animation = '';
-  clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => bannerEl.classList.add('hidden'), 3400);
-}
-
-// --- particles: one small pool for dust, spray and ring sparkle ------------
-const PARTICLE_MAX = 900;
+// ------------------------------------------------------------- particles
+const PARTICLE_MAX = 700;
 const particleGeo = new THREE.BufferGeometry();
 const particlePos = new Float32Array(PARTICLE_MAX * 3);
 const particleCol = new Float32Array(PARTICLE_MAX * 3);
 particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePos, 3));
 particleGeo.setAttribute('color', new THREE.BufferAttribute(particleCol, 3));
-const particles = new THREE.Points(particleGeo, new THREE.PointsMaterial({
-  size: 1.15, vertexColors: true, transparent: true, opacity: 0.85, depthWrite: false,
+const particlePoints = new THREE.Points(particleGeo, new THREE.PointsMaterial({
+  size: 1.5, vertexColors: true, transparent: true, opacity: 0.85,
+  depthWrite: false, sizeAttenuation: true,
 }));
-particles.frustumCulled = false;
-scene.add(particles);
-const particlePool = [];
-
-function burst(origin, count, colorHex, spread, up, life = 1.1) {
-  const color = new THREE.Color(colorHex);
-  for (let i = 0; i < count; i++) {
-    if (particlePool.length >= PARTICLE_MAX) particlePool.shift();
-    particlePool.push({
-      pos: origin.clone(),
-      vel: new THREE.Vector3(
-        (Math.random() - 0.5) * spread, Math.random() * up, (Math.random() - 0.5) * spread,
-      ),
-      color, age: 0, life: life * (0.6 + Math.random() * 0.7),
+particlePoints.frustumCulled = false;
+scene.add(particlePoints);
+const particles = [];
+function spawnParticles(x, y, z, count, colour, spread, up, life) {
+  const c = new THREE.Color(colour);
+  for (let i = 0; i < count && particles.length < PARTICLE_MAX; i++) {
+    particles.push({
+      x, y, z,
+      vx: (Math.random() - 0.5) * spread,
+      vy: Math.random() * up,
+      vz: (Math.random() - 0.5) * spread,
+      life: life * (0.6 + Math.random() * 0.7),
+      age: 0,
+      r: c.r, g: c.g, b: c.b,
     });
   }
 }
-
 function updateParticles(dt) {
-  for (let i = particlePool.length - 1; i >= 0; i--) {
-    const p = particlePool[i];
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
     p.age += dt;
-    if (p.age > p.life) { particlePool.splice(i, 1); continue; }
-    p.vel.y -= 3.4 * dt;
-    p.vel.multiplyScalar(1 - dt * 1.1);
-    p.pos.addScaledVector(p.vel, dt);
+    if (p.age >= p.life) { particles.splice(i, 1); continue; }
+    p.vy -= dt * 2.2;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.z += p.vz * dt;
   }
-  particlePool.forEach((p, i) => {
-    particlePos.set([p.pos.x, p.pos.y, p.pos.z], i * 3);
+  particles.forEach((p, i) => {
+    particlePos[i * 3] = p.x;
+    particlePos[i * 3 + 1] = p.y;
+    particlePos[i * 3 + 2] = p.z;
     const fade = 1 - p.age / p.life;
-    particleCol.set([p.color.r * fade, p.color.g * fade, p.color.b * fade], i * 3);
+    particleCol[i * 3] = p.r * fade;
+    particleCol[i * 3 + 1] = p.g * fade;
+    particleCol[i * 3 + 2] = p.b * fade;
   });
-  particleGeo.setDrawRange(0, particlePool.length);
+  particleGeo.setDrawRange(0, particles.length);
   particleGeo.attributes.position.needsUpdate = true;
   particleGeo.attributes.color.needsUpdate = true;
 }
 
-// --- game state --------------------------------------------------------------
-let mode = 'title'; // title | flying | paused | finished | crashed
-let cameraMode = 'chase';
-let stallHornAt = 0;
-let panelAt = 0;
+// ------------------------------------------------------------- flow
+function showBanner(title, objective) {
+  banner.querySelector('.banner-title').textContent = title;
+  banner.querySelector('.banner-objective').textContent = objective;
+  banner.classList.add('visible');
+  bannerUntil = performance.now() + 3600;
+}
 
-const missions = createMissions(scene, {
-  banner: showBanner,
-  toast: (text) => hud.toast(text),
-  sound(name, arg) {
-    if (name === 'ringChime') {
-      audio.ringChime();
-      const ring = missions.objective();
-      if (ring) burst(new THREE.Vector3(ring.x, ring.y, ring.z), 26, 0xffc978, 9, 4, 0.9);
-    } else if (name === 'touchdown') audio.touchdown(arg);
-    else if (name === 'dropWhistle') audio.dropWhistle();
-    else if (name === 'splash') audio.splash();
-  },
-  finish(result) {
-    mode = 'finished';
+function resetSortie() {
+  flight = createFlightState(START);
+  missions.reset();
+  hud.clearSticky();
+  endCard.classList.remove('visible');
+  pauseCard.classList.remove('visible');
+}
+
+function startFlying() {
+  resetSortie();
+  mode = 'flying';
+  titleCard.classList.remove('visible');
+  audio.unlock();
+  const info = missions.stageInfo;
+  showBanner(info.title, info.objective);
+}
+
+function endSortie(kind) {
+  mode = kind;
+  const title = endCard.querySelector('.end-title');
+  const body = endCard.querySelector('.end-body');
+  if (kind === 'finished') {
+    title.textContent = 'Mail delivered!';
+    body.innerHTML =
+      `The archipelago wakes to letters, parcels and one very smug pilot.<br>` +
+      `Score <strong>${missions.state.score}</strong> ` +
+      `(time bonus ${missions.state.timeBonus}) · ` +
+      `Grade <strong class="grade">${missions.state.grade}</strong>`;
     audio.fanfare();
-    const mins = Math.floor(result.elapsed / 60);
-    const secs = String(Math.floor(result.elapsed % 60)).padStart(2, '0');
-    document.getElementById('endTitle').textContent = 'Sortie complete';
-    document.getElementById('endText').textContent =
-      'Every letter delivered and the kettle is already on. ' + missions.grade() + '.';
-    document.getElementById('endStats').innerHTML = [
-      ['Final score', result.score],
-      ['Sortie time', `${mins}:${secs}`],
-      ['Time bonus', `+${result.timeBonus}`],
-      ['Landings', result.landings.join(', ') || '—'],
-      ['Fuel remaining', `${Math.round(flight.state.fuel * 100)}%`],
-      ['Airframe', `${Math.round((1 - flight.state.damage) * 100)}%`],
-    ].map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join('');
-    endEl.classList.remove('hidden');
-  },
-});
-
-function startSortie() {
-  flight.spawnAt(RUNWAYS[0]);
-  missions.reset();
-  mode = 'flying';
-  titleEl.classList.add('hidden');
-  endEl.classList.add('hidden');
-  pausedEl.classList.add('hidden');
-  audio.ensureStarted();
-}
-
-function crashSortie(reason) {
-  mode = 'crashed';
-  audio.crash();
-  burst(flight.state.position.clone(), 70, 0x9a8f80, 13, 8, 1.6);
-  burst(flight.state.position.clone(), 30, 0xff8a4d, 8, 6, 1.1);
-  const lines = {
-    ditched: 'She ditched in the bay. The mail is soggy and the harbour crew are rowing out.',
-    crash: 'A heavy arrival. She will fly again after some panel-beating and strong tea.',
-    terrain: 'The hillside won that argument. She will fly again after some repairs.',
-  };
-  document.getElementById('endTitle').textContent = 'She\'s down';
-  document.getElementById('endText').textContent = lines[reason] ?? lines.crash;
-  document.getElementById('endStats').innerHTML = [
-    ['Score so far', missions.score],
-    ['Mission reached', missions.stage?.title ?? '—'],
-  ].map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join('');
-  setTimeout(() => endEl.classList.remove('hidden'), 900);
-}
-
-const input = createInput(canvas, (action) => {
-  if (action === 'confirm' || action === 'pointer') {
-    if (mode === 'title' || mode === 'finished' || mode === 'crashed') startSortie();
-  }
-  if (mode !== 'flying' && action !== 'pause') return;
-  if (action === 'drop') {
-    if (!missions.dropCrate(flight) && missions.mailAboard) {
-      hud.toast('Too low or too slow to drop — get airborne first');
-    }
-  }
-  if (action === 'camera') {
-    cameraMode = cameraMode === 'chase' ? 'cockpit' : 'chase';
-    aircraft.setCockpitMode(cameraMode === 'cockpit');
-    hud.toast(cameraMode === 'cockpit' ? 'Cockpit view' : 'Chase view');
-  }
-  if (action === 'restart') startSortie();
-  if (action === 'mute') hud.toast(audio.toggleMute() ? 'Sound off' : 'Sound on');
-  if (action === 'pause') {
-    if (mode === 'flying') { mode = 'paused'; pausedEl.classList.remove('hidden'); }
-    else if (mode === 'paused') { mode = 'flying'; pausedEl.classList.add('hidden'); }
-  }
-});
-
-document.getElementById('startBtn').addEventListener('click', startSortie);
-document.getElementById('againBtn').addEventListener('click', startSortie);
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
-
-// --- cameras -----------------------------------------------------------------
-const camPos = new THREE.Vector3(-40, 30, 60);
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion();
-const _e1 = new THREE.Euler();
-
-function updateCamera(dt, snap = false) {
-  const pos = flight.state.position;
-  if (cameraMode === 'cockpit') {
-    _v1.set(-0.42, 0.95, -0.3).applyQuaternion(flight.state.quaternion).add(pos);
-    camera.position.copy(_v1);
-    camera.quaternion.copy(flight.state.quaternion);
-    camera.rotateX(0.045); // look a touch over the panel, like a pilot does
-    camera.fov += ((68) - camera.fov) * Math.min(1, dt * 4);
   } else {
-    // Chase: behind and above, following heading fully but bank only a
-    // little, so the horizon stays readable while the plane dances.
-    const heading = flight.derive().heading;
-    const bank = flight.derive().bank;
-    _e1.set(0.16, -heading, -bank * 0.32, 'YXZ');
-    _q1.setFromEuler(_e1);
-    const dist = 17.5 + flight.state.speed * 0.055;
-    _v1.set(0, 3.4, dist).applyQuaternion(_q1).add(pos);
-    // Never let the camera bury itself in a hillside.
-    _v1.y = Math.max(_v1.y, groundHeight(_v1.x, _v1.z) + 2.2, 2.2);
-    if (snap) camPos.copy(_v1);
-    else camPos.lerp(_v1, 1 - Math.exp(-dt * 3.4));
-    camera.position.copy(camPos);
-    _v2.set(0, 0, -1).applyQuaternion(flight.state.quaternion);
-    _v2.multiplyScalar(20).add(pos);
-    _v2.y += 1.2;
-    camera.lookAt(_v2);
-    const targetFov = 62 + Math.max(0, flight.state.speed - 42) * 0.22;
-    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 3);
+    title.textContent = 'Sortie over';
+    body.innerHTML =
+      `${flight.crashed || 'The morning run ends early.'}<br>` +
+      `Score <strong>${missions.state.score}</strong> — ` +
+      `the harbour master will fish out the mail.`;
+    audio.sadTrombone();
   }
-  camera.updateProjectionMatrix();
+  audio.silence();
+  endCard.classList.add('visible');
 }
 
-// --- screenshot poses ----------------------------------------------------------
-// ?pose=cover|cockpit|harbour|landing freezes a composed moment of real
-// gameplay (same renderer, same HUD) so screenshots show the game itself.
-const POSES = {
-  cover: {
-    stage: 'rings', camera: 'chase',
-    pos: [118, 112, 42], headingDeg: 58, pitchDeg: 4, bankDeg: 27,
-    speed: 49, throttle: 0.72, fuel: 0.84, score: 320, elapsed: 96, vsi: 2.2,
-  },
-  cockpit: {
-    stage: 'land-home', camera: 'cockpit',
-    pos: [-320, 60, 34], headingDeg: 94, pitchDeg: -4, bankDeg: -7,
-    speed: 35, throttle: 0.34, fuel: 0.46, score: 1870, elapsed: 402, vsi: -1.8,
-  },
-  harbour: {
-    stage: 'drop', camera: 'chase',
-    pos: [298, 68, -208], headingDeg: 44, pitchDeg: -2, bankDeg: -19,
-    speed: 44, throttle: 0.58, fuel: 0.66, score: 640, elapsed: 188, vsi: -0.6,
-  },
-  landing: {
-    stage: 'land-home', camera: 'chase',
-    pos: [58, RUNWAYS[0].elev + 5.2, 2], headingDeg: 90, pitchDeg: 5, bankDeg: 0,
-    speed: 31, throttle: 0.12, fuel: 0.31, score: 2140, elapsed: 512, vsi: -0.9,
-    toast: 'Smooth landing +200',
-  },
-};
+function handleEvents(events) {
+  for (const e of events) {
+    if (e.type === 'toast') hud.toast(e.text);
+    else if (e.type === 'banner') showBanner(e.title, e.objective);
+    else if (e.type === 'ring') {
+      audio.chime(e.centre);
+      spawnParticles(e.x, e.y, e.z, 42, 0xffd98a, 16, 5, 1.1);
+    } else if (e.type === 'ring-clip') {
+      audio.thud(true);
+      spawnParticles(flight.pos.x, flight.pos.y, flight.pos.z, 24, 0xff9a5c, 10, 3, 0.8);
+    } else if (e.type === 'crate-dropped') audio.whistle();
+    else if (e.type === 'crate-landed') {
+      audio.chime(e.points >= 300);
+      if (e.dist > 16) audio.splash();
+    } else if (e.type === 'touchdown') {
+      audio.thud(e.quality === 'hard' || e.quality === 'rough');
+      spawnParticles(flight.pos.x, flight.pos.y - 1, flight.pos.z,
+        e.quality === 'smooth' ? 14 : 30, 0xd8c49a, 7, 2.5, 0.9);
+    } else if (e.type === 'refuel') audio.chime(true);
+    else if (e.type === 'finished') endSortie('finished');
+  }
+}
 
-const poseName = new URLSearchParams(location.search).get('pose');
-const pose = poseName ? POSES[poseName] : null;
-if (pose) {
-  mode = 'flying';
-  titleEl.classList.add('hidden');
-  flight.spawnAt(RUNWAYS[0]);
-  flight.state.position.set(...pose.pos);
-  _e1.set(
-    -THREE.MathUtils.degToRad(pose.pitchDeg),
-    -THREE.MathUtils.degToRad(pose.headingDeg),
-    -THREE.MathUtils.degToRad(pose.bankDeg),
-    'YXZ',
+// ------------------------------------------------------------- cameras
+const chasePos = new THREE.Vector3(START.x - 20, START.y + 6, START.z);
+function updateCamera(dt, t, snap = false) {
+  const p = flight.pos;
+  if (mode === 'title') {
+    const a = t * 0.14;
+    camera.position.set(p.x + Math.cos(a) * 25, p.y + 6.5, p.z + Math.sin(a) * 25);
+    camera.lookAt(p.x, p.y + 1.2, p.z);
+    if (camera.fov !== 55) { camera.fov = 55; camera.updateProjectionMatrix(); }
+    return;
+  }
+  if (cameraMode === 'cockpit') {
+    if (camera.fov !== 68) { camera.fov = 68; camera.updateProjectionMatrix(); }
+    aircraft.group.updateMatrixWorld();
+    const eye = aircraft.group.localToWorld(new THREE.Vector3(0, 0.86, -0.12));
+    const look = aircraft.group.localToWorld(new THREE.Vector3(0, 0.66, -12));
+    camera.position.copy(eye);
+    camera.up.set(0, 1, 0).applyQuaternion(aircraft.group.quaternion);
+    camera.lookAt(look);
+    return;
+  }
+  if (camera.fov !== 62) { camera.fov = 62; camera.updateProjectionMatrix(); }
+  camera.up.set(0, 1, 0);
+  const back = 17.5;
+  const desired = new THREE.Vector3(
+    p.x - Math.sin(flight.heading) * back,
+    p.y + 5.4 - flight.pitch * 6,
+    p.z + Math.cos(flight.heading) * back,
   );
-  flight.state.quaternion.setFromEuler(_e1);
-  flight.state.speed = pose.speed;
-  flight.state.throttle = pose.throttle;
-  flight.state.fuel = pose.fuel;
-  flight.state.onGround = false;
-  missions.reset();
-  missions.poseStage(pose.stage);
-  missions.poseStats(pose.score ?? 0, pose.elapsed ?? 0);
-  flight.state.verticalSpeed = pose.vsi ?? 0;
-  cameraMode = pose.camera;
-  aircraft.setCockpitMode(cameraMode === 'cockpit');
-  if (pose.toast) hud.toast(pose.toast, true);
-  updateCamera(1, true);
+  // Never let the chase camera sink into a hillside.
+  desired.y = Math.max(desired.y, groundHeight(desired.x, desired.z) + 2.2);
+  if (snap) chasePos.copy(desired);
+  else chasePos.lerp(desired, 1 - Math.exp(-dt * 3.4));
+  camera.position.copy(chasePos);
+  camera.lookAt(
+    p.x + Math.sin(flight.heading) * 24,
+    p.y + 1.6 + flight.pitch * 10,
+    p.z - Math.cos(flight.heading) * 24,
+  );
 }
 
-// --- main loop -----------------------------------------------------------------
-window.__flight = flight; // handy for debugging in the console
-window.__missions = missions;
-const clock = new THREE.Clock();
+function objectiveView(w, h) {
+  const target = missions.target();
+  if (!target) return { objectiveScreen: null, objectiveBearing: null };
+  const dx = target.x - flight.pos.x;
+  const dz = target.z - flight.pos.z;
+  const dist = Math.hypot(dx, target.y - flight.pos.y, dz);
+  const bearing = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+  const projected = new THREE.Vector3(target.x, target.y, target.z).project(camera);
+  return {
+    objectiveBearing: bearing,
+    objectiveScreen: {
+      x: (projected.x * 0.5 + 0.5) * w,
+      y: (-projected.y * 0.5 + 0.5) * h,
+      behind: projected.z > 1,
+      dist,
+      label: target.label,
+    },
+  };
+}
+
+// ------------------------------------------------------------- poses
+function applyPose(name) {
+  resetSortie();
+  mode = 'flying';
+  titleCard.classList.remove('visible');
+  const s = flight;
+  const ms = missions.state;
+  if (name === 'cover') {
+    ms.stage = 1; ms.score = 320; ms.elapsed = 96;
+    Object.assign(s.pos, { x: 168, y: 94, z: -2 });
+    s.heading = 0.82; s.pitch = 0.047; s.bank = 0.5;
+    s.speed = 49; s.throttle = 0.72; s.vy = 2.3; s.onGround = false;
+    s.fuel = 0.88;
+    cameraMode = 'chase';
+  } else if (name === 'cockpit') {
+    ms.stage = 0; ms.score = 0; ms.elapsed = 4;
+    Object.assign(s.pos, { x: -34, y: RUNWAYS[0].elev + GEAR_HEIGHT, z: 0 });
+    s.heading = Math.PI / 2; s.pitch = 0; s.bank = 0;
+    s.speed = 24; s.throttle = 0.85; s.vy = 0; s.onGround = true;
+    cameraMode = 'cockpit';
+  } else if (name === 'harbour') {
+    ms.stage = 2; ms.score = 980; ms.elapsed = 252;
+    Object.assign(s.pos, { x: 292, y: 118, z: -168 });
+    s.heading = 0.56; s.pitch = -0.02; s.bank = -0.46;
+    s.speed = 44; s.throttle = 0.6; s.vy = -0.9; s.onGround = false;
+    s.fuel = 0.74;
+    cameraMode = 'chase';
+  } else if (name === 'landing') {
+    ms.stage = 5; ms.score = 2140; ms.elapsed = 512;
+    Object.assign(s.pos, { x: -34, y: RUNWAYS[0].elev + GEAR_HEIGHT + 0.35, z: 0 });
+    s.heading = Math.PI / 2; s.pitch = 0.03; s.bank = 0;
+    s.speed = 31; s.throttle = 0.12; s.vy = -1.02; s.onGround = false;
+    s.fuel = 0.41; s.airframe = 0.92;
+    cameraMode = 'chase';
+    hud.toast('Smooth landing +200', true);
+  }
+  aircraft.update(s, input, 0, 0, cameraMode === 'cockpit');
+  missions.update(s, [], 0, 0); // ring visibility for this stage
+  updateCamera(0, 0, true);
+}
+
+// ------------------------------------------------------------- main loop
+let lastTime = performance.now();
 let elapsed = 0;
-let frames = 0;
+let poseFrames = 0;
 
-function objectiveScreen() {
-  const obj = missions.objective();
-  if (!obj) return { screen: null, bearing: null };
-  const target = new THREE.Vector3(obj.x, obj.y, obj.z);
-  const dist = target.distanceTo(flight.state.position);
-  const bearing = (THREE.MathUtils.radToDeg(Math.atan2(
-    obj.x - flight.state.position.x, -(obj.z - flight.state.position.z),
-  )) + 360) % 360;
-  _v1.copy(target).project(camera);
-  const behind = _v1.z > 1;
-  let x = (_v1.x * 0.5 + 0.5) * window.innerWidth;
-  let y = (-_v1.y * 0.5 + 0.5) * window.innerHeight;
-  if (behind) { x = window.innerWidth - x; y = window.innerHeight - 120; }
-  return { screen: { x, y, dist, label: obj.label }, bearing };
-}
-
-function frame() {
+function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(clock.getDelta(), 1 / 30);
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
   elapsed += dt;
-  frames++;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  input.update();
 
-  let controls = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, brake: false };
-  if (mode === 'flying' && !pose) {
-    controls = input.read(dt);
+  if (bannerUntil && now > bannerUntil) {
+    banner.classList.remove('visible');
+    bannerUntil = 0;
+  }
+
+  if (!poseMode) {
+    if (mode === 'title' && (input.startPressed || input.anyGesture && input.startPressed)) {
+      startFlying();
+    } else if ((mode === 'finished' || mode === 'crashed')
+        && (input.restartPressed || input.startPressed)) {
+      startFlying();
+    } else if (mode === 'flying' && input.pausePressed) {
+      mode = 'paused';
+      pauseCard.classList.add('visible');
+      audio.silence();
+    } else if (mode === 'paused' && input.pausePressed) {
+      mode = 'flying';
+      pauseCard.classList.remove('visible');
+    }
+    if (mode === 'flying' && input.cameraPressed) {
+      cameraMode = cameraMode === 'chase' ? 'cockpit' : 'chase';
+      hud.toast(cameraMode === 'cockpit' ? 'Cockpit view' : 'Chase view');
+    }
+    if (input.mutePressed) {
+      hud.toast(audio.toggleMute() ? 'Sound off' : 'Sound on');
+    }
+    if (mode === 'flying' && input.restartPressed) startFlying();
+  }
+
+  if (mode === 'flying' && !poseMode) {
+    if (input.anyGesture) audio.unlock();
+    const env = { groundHeight, surfaceAt };
     const events = [];
     const subSteps = 2;
     for (let i = 0; i < subSteps; i++) {
-      events.push(...flight.step(dt / subSteps, controls));
+      events.push(...stepFlight(flight, input, dt / subSteps, env));
     }
-    for (const ev of events) {
-      if (ev.type === 'touchdown') {
-        audio.touchdown(ev.quality);
-        const dustAt = flight.state.position.clone();
-        dustAt.y = groundHeight(dustAt.x, dustAt.z) + 0.6;
-        burst(dustAt, ev.quality === 'smooth' ? 14 : 30, 0xd8c49a, 7, 2.6, 1.2);
-      }
-      if (ev.type === 'stall') hud.toast('Stall! Nose down, add power');
-      if (ev.type === 'fuel-empty') hud.toast('Tank dry — glide to a strip');
-      if (ev.type === 'crash') crashSortie(ev.reason);
+    if (input.dropPressed) {
+      const dropEvents = [];
+      if (missions.dropCrate(flight, dropEvents)) handleEvents(dropEvents);
+      else if (!missions.state.mailAboard) hud.toast('No mail aboard');
     }
-    missions.update(dt, flight, events);
-    if (flight.state.stalled && elapsed - stallHornAt > 0.85) {
-      stallHornAt = elapsed;
-      audio.stallHorn();
+    handleEvents(events);
+    handleEvents(missions.update(flight, events, dt, elapsed));
+    if (flight.crashed && mode === 'flying') {
+      spawnParticles(flight.pos.x, flight.pos.y, flight.pos.z, 60, 0x9fd4e8, 14, 7, 1.4);
+      endSortie('crashed');
     }
-  } else if (mode === 'title') {
-    // Attract mode: slow orbit around the parked plane at dawn.
-    flight.spawnAt(RUNWAYS[0]);
-    flight.state.throttle = 0.16;
-    const a = elapsed * 0.11;
-    camera.position.set(
-      flight.state.position.x + Math.cos(a) * 26,
-      flight.state.position.y + 7.5,
-      flight.state.position.z + Math.sin(a) * 26,
-    );
-    camera.lookAt(flight.state.position.x, flight.state.position.y + 1, flight.state.position.z);
+    // Ground-roll dust and low-over-water spray.
+    if (flight.onGround && flight.speed > 9) {
+      spawnParticles(flight.pos.x, flight.pos.y - 1, flight.pos.z,
+        2, 0xd8c49a, 4, 1.6, 0.8);
+    } else if (!flight.onGround && flight.pos.y < 9
+        && surfaceAt(flight.pos.x, flight.pos.z) === 'water') {
+      spawnParticles(flight.pos.x, 0.6, flight.pos.z, 2, 0xcfeaf2, 5, 2.4, 0.7);
+    }
+    audio.update(flight.throttle, flight.speed, flight.stalled, flight.engineOn);
   }
 
-  aircraft.group.position.copy(flight.state.position);
-  aircraft.group.quaternion.copy(flight.state.quaternion);
-  const rpm = flight.state.fuel > 0 ? 0.14 + flight.state.throttle * 0.86 : 0.05;
-  aircraft.animate(dt, elapsed, { ...controls, throttle: flight.state.throttle }, pose ? 0.75 : rpm);
-  if (cameraMode === 'cockpit' && elapsed - panelAt > 0.05) {
-    panelAt = elapsed;
-    aircraft.updatePanel({
-      speedKt: flight.speedKt, altFt: flight.altFt, headingDeg: flight.headingDeg,
-      pitch: flight.pitch, bank: flight.bank, vsiFpm: flight.vsiFpm,
-      turnRate: flight.state.turnRate, stalled: flight.state.stalled,
-      fuel01: flight.state.fuel, mailAboard: missions.mailAboard,
-    });
-  }
+  world.update(elapsed);
+  sky.update(elapsed, dt, new THREE.Vector3(flight.pos.x, flight.pos.y, flight.pos.z));
+  aircraft.update(flight, input, poseMode ? 0.016 : dt, elapsed,
+    cameraMode === 'cockpit' && mode !== 'title');
+  updateParticles(poseMode ? 0 : dt);
+  updateCamera(dt, elapsed, poseMode);
 
-  if (mode !== 'title') updateCamera(dt);
-  world.update(elapsed, dt);
-  sky.update(elapsed, dt, flight.state.position);
-  updateParticles(dt);
-  audio.update(pose ? 0 : rpm, flight.state.speed, !flight.state.onGround);
-
+  hudCanvas.style.display = mode === 'title' ? 'none' : 'block';
   if (mode !== 'title') {
-    const { screen, bearing } = objectiveScreen();
-    const stage = missions.stage;
-    hud.draw({
-      headingDeg: flight.headingDeg,
-      objectiveBearingDeg: bearing,
-      objective: screen,
-      stageTitle: stage?.title ?? 'Dawn Mail Run',
-      stageHint: stage?.hint ?? '',
-      score: missions.score,
-      elapsed: missions.elapsed,
-      speedKt: flight.speedKt,
-      altFt: flight.altFt,
-      pitch: flight.pitch,
-      bank: flight.bank,
-      vsiFpm: flight.vsiFpm,
-      throttle: flight.state.throttle,
-      fuel01: flight.state.fuel,
-      damage01: flight.state.damage,
-      stalled: flight.state.stalled,
-      pullUp: !flight.state.onGround && flight.aglFt < 130 && flight.state.verticalSpeed < -6,
-      mailAboard: missions.mailAboard,
-      cockpit: cameraMode === 'cockpit',
-    });
+    const view = objectiveView(w, h);
+    view.groundAlt = groundHeight(flight.pos.x, flight.pos.z);
+    hud.draw(w, h, flight, missions, view, elapsed);
   }
 
   renderer.render(scene, camera);
-  if (pose && frames === 30) window.__poseReady = true;
+  input.consume();
+  if (poseMode && ++poseFrames === 4) window.__poseReady = true;
 }
 
-frame();
+function resize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  hud.resize(w, h, Math.min(window.devicePixelRatio, 2));
+}
+window.addEventListener('resize', resize);
+resize();
+
+document.getElementById('start-button').addEventListener('click', startFlying);
+document.getElementById('again-button').addEventListener('click', startFlying);
+
+if (poseMode) applyPose(poseName);
+else titleCard.classList.add('visible');
+
+window.__flight = () => flight;
+window.__missions = missions;
+requestAnimationFrame(frame);

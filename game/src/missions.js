@@ -1,368 +1,365 @@
-// missions.js — the morning's work, in order: take off, thread three rings
-// over the bay, drop the mail crate on the raft, land at Gull Rock to
-// refuel, slalom home low through the strait, and put her down at Kestrel
-// Field. Owns the rings, the falling crate, the score and the objective
-// marker the HUD points at.
-import * as THREE from '../vendor/three.module.min.js';
-import { DROP_RAFT, RUNWAYS, WATER_LEVEL } from './terrain.js';
+// missions.js — the morning mail run: takeoff, ring run over the bay, a
+// crate drop onto the raft, refuel at Gull Rock, slalom home through the
+// strait, and land at Kestrel for a grade. Rings and the falling crate are
+// real objects in the scene; scoring lives here with the stage chain.
 
-const RING_RUN = [
-  { x: 285, y: 98, z: -118, r: 17 },
-  { x: 432, y: 82, z: -232, r: 16 },
-  { x: 628, y: 124, z: -528, r: 17 },
+import * as THREE from 'three';
+import { DROP_RAFT, RUNWAYS, groundHeight } from './terrain.js';
+
+const BAY_RINGS = [
+  { x: 285, y: 98, z: -118 },
+  { x: 432, y: 82, z: -232 },
+  { x: 628, y: 124, z: -528 },
 ];
-const SLALOM = [
-  { x: -712, y: 74, z: -952, r: 14 },
-  { x: -438, y: 58, z: -688, r: 13 },
-  { x: -186, y: 64, z: -452, r: 13 },
-  { x: 66, y: 86, z: -228, r: 14 },
+const SLALOM_RINGS = [
+  { x: -712, y: 74, z: -952 },
+  { x: -438, y: 58, z: -688 },
+  { x: -186, y: 64, z: -452 },
+  { x: 66, y: 86, z: -228 },
 ];
+const RING_RADIUS = 14;
 
-function ringNormal(from, to) {
-  const dir = new THREE.Vector3(to.x - from.x, 0, to.z - from.z).normalize();
-  return dir;
-}
-
-function buildRing(def, normal) {
+function buildRing(pos, nextPos) {
   const group = new THREE.Group();
-  group.position.set(def.x, def.y, def.z);
-  group.lookAt(def.x + normal.x, def.y, def.z + normal.z);
   const torus = new THREE.Mesh(
-    new THREE.TorusGeometry(def.r, 0.55, 12, 48),
+    new THREE.TorusGeometry(RING_RADIUS, 0.75, 10, 40),
     new THREE.MeshStandardMaterial({
-      color: 0xffa64d, emissive: 0xff8a2a, emissiveIntensity: 1.6, roughness: 0.4,
-    }),
-  );
+      color: 0xe8a13a, emissive: 0xcc7714, emissiveIntensity: 0.9,
+      roughness: 0.4,
+    }));
+  torus.castShadow = true;
   const disc = new THREE.Mesh(
-    new THREE.CircleGeometry(def.r, 40),
+    new THREE.CircleGeometry(RING_RADIUS - 0.6, 32),
     new THREE.MeshBasicMaterial({
-      color: 0xffc978, transparent: true, opacity: 0.1,
-      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
-    }),
-  );
-  // Light pillar so the next objective can be found from across the bay.
-  const pillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.6, 3.2, def.y, 10, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xffc978, transparent: true, opacity: 0.07,
-      depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    }),
-  );
-  pillar.position.y = -def.y / 2;
-  pillar.rotation.x = 0;
-  const pillarHolder = new THREE.Group();
-  pillarHolder.add(pillar);
+      color: 0xffd98a, transparent: true, opacity: 0.1,
+      side: THREE.DoubleSide, depthWrite: false,
+    }));
+  // Small marker lights around the rim so the ring reads at distance.
+  const bulbGeo = new THREE.SphereGeometry(0.55, 8, 6);
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe6a8 });
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const bulb = new THREE.Mesh(bulbGeo, bulbMat);
+    bulb.position.set(Math.cos(a) * RING_RADIUS, Math.sin(a) * RING_RADIUS, 0);
+    group.add(bulb);
+  }
   group.add(torus, disc);
-  return { group, torus, disc, pillarHolder, def, normal, passed: false, prevSide: 0 };
+  group.position.set(pos.x, pos.y, pos.z);
+  if (nextPos) group.lookAt(nextPos.x, nextPos.y, nextPos.z);
+  return { group, torus, disc, centre: new THREE.Vector3(pos.x, pos.y, pos.z) };
 }
 
 function buildCrate() {
   const group = new THREE.Group();
   const box = new THREE.Mesh(
-    new THREE.BoxGeometry(1.15, 0.9, 1.15),
-    new THREE.MeshStandardMaterial({ color: 0xa9835a, roughness: 0.95 }),
-  );
+    new THREE.BoxGeometry(1.5, 1.5, 1.5),
+    new THREE.MeshStandardMaterial({ color: 0xb08a58, roughness: 0.9 }));
   box.castShadow = true;
+  group.add(box);
   const band = new THREE.Mesh(
-    new THREE.BoxGeometry(1.2, 0.24, 1.2),
-    new THREE.MeshStandardMaterial({ color: 0xc33f31, roughness: 0.8 }),
-  );
+    new THREE.BoxGeometry(1.56, 0.3, 1.56),
+    new THREE.MeshStandardMaterial({ color: 0xc8433a, roughness: 0.8 }));
+  group.add(band);
   const chute = new THREE.Mesh(
-    new THREE.SphereGeometry(1.7, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2.4),
-    new THREE.MeshStandardMaterial({ color: 0xf4ead6, side: THREE.DoubleSide, roughness: 0.9 }),
-  );
-  chute.position.y = 2.1;
-  chute.scale.y = 0.55;
-  chute.visible = false;
-  group.add(box, band, chute);
+    new THREE.ConeGeometry(2.6, 1.5, 12, 1, true),
+    new THREE.MeshStandardMaterial({
+      color: 0xe8732a, side: THREE.DoubleSide, roughness: 0.9,
+    }));
+  chute.position.y = 3.1;
+  group.add(chute);
+  for (const [x, z] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
+    const line = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 2.6, 4),
+      new THREE.MeshBasicMaterial({ color: 0x333333 }));
+    line.position.set(x * 1.6, 1.9, z * 1.6);
+    line.rotation.z = -x * 0.62;
+    line.rotation.x = z * 0.62;
+    group.add(line);
+  }
   group.visible = false;
-  return { group, chute };
+  return group;
 }
 
-export function createMissions(scene, hooks) {
-  // hooks: { banner(title, sub), sound(name, arg), toast(text) }
-  const ringsGroup = new THREE.Group();
-  scene.add(ringsGroup);
+export function createMissions(scene) {
+  const bayRings = BAY_RINGS.map((p, i) =>
+    buildRing(p, BAY_RINGS[i + 1] || { x: DROP_RAFT.x, y: 30, z: DROP_RAFT.z }));
+  const slalomRings = SLALOM_RINGS.map((p, i) =>
+    buildRing(p, SLALOM_RINGS[i + 1] || { x: 0, y: 40, z: 0 }));
+  for (const ring of [...bayRings, ...slalomRings]) scene.add(ring.group);
   const crate = buildCrate();
-  scene.add(crate.group);
+  scene.add(crate);
 
-  let stage = 0;         // index into STAGES
-  let ringIndex = 0;
-  let rings = [];
-  let score = 0;
-  let mailAboard = true;
-  let crateState = null; // {pos, vel, chuteOut, settled}
-  let finished = false;
-  let elapsed = 0;
-  let landings = [];
+  const state = {
+    stage: 0,
+    score: 0,
+    elapsed: 0,
+    ringIndex: 0,
+    mailAboard: true,
+    crateFalling: null, // { pos, vel }
+    finished: false,
+    grade: null,
+    timeBonus: 0,
+    prevSide: null,     // signed distance to the active ring plane
+  };
 
   const STAGES = [
-    { id: 'takeoff', title: 'Wheels up', hint: 'Full throttle (W), pull back (↓) at 55 knots' },
-    { id: 'rings', title: 'Ring run over the bay', hint: 'Thread the glowing rings' },
-    { id: 'drop', title: 'Drop the mail', hint: 'Line up on the raft and press Space' },
-    { id: 'land-far', title: 'Land at Gull Rock', hint: 'Touch down and roll to a stop to refuel' },
-    { id: 'slalom', title: 'Low through the strait', hint: 'Four tight rings on the way home' },
-    { id: 'land-home', title: 'Bring her home', hint: 'Land at Kestrel Field and stop' },
+    {
+      title: 'Wheels up',
+      objective: 'Take off from Kestrel Field',
+      target: () => ({ x: 220, y: 60, z: 0, label: 'Climb out' }),
+    },
+    {
+      title: 'Ring run over the bay',
+      objective: 'Thread the glowing rings',
+      target: () => {
+        const r = bayRings[state.ringIndex].centre;
+        return { x: r.x, y: r.y, z: r.z, label: `Ring ${state.ringIndex + 1}/3` };
+      },
+    },
+    {
+      title: 'Mail drop',
+      objective: 'Drop the crate on the raft — Space',
+      target: () => ({ x: DROP_RAFT.x, y: 4, z: DROP_RAFT.z, label: 'Mail raft' }),
+    },
+    {
+      title: 'Refuel at Gull Rock',
+      objective: 'Land at Gull Rock and stop',
+      target: () => ({ x: RUNWAYS[1].x, y: RUNWAYS[1].elev, z: RUNWAYS[1].z, label: 'Gull Rock' }),
+    },
+    {
+      title: 'Slalom home',
+      objective: 'Thread the low rings through the strait',
+      target: () => {
+        const r = slalomRings[state.ringIndex].centre;
+        return { x: r.x, y: r.y, z: r.z, label: `Ring ${state.ringIndex + 1}/4` };
+      },
+    },
+    {
+      title: 'Bring her home',
+      objective: 'Land at Kestrel Field and stop',
+      target: () => ({ x: RUNWAYS[0].x, y: RUNWAYS[0].elev, z: RUNWAYS[0].z, label: 'Kestrel Field' }),
+    },
   ];
 
-  function layRings(defs, startFrom) {
-    for (const ring of rings) {
-      ringsGroup.remove(ring.group);
-      scene.remove(ring.pillarHolder);
-    }
-    rings = [];
-    let from = startFrom;
-    for (const def of defs) {
-      const normal = ringNormal(from, def);
-      const ring = buildRing(def, normal);
-      ring.pillarHolder.position.set(def.x, def.y, def.z);
-      ringsGroup.add(ring.group);
-      scene.add(ring.pillarHolder);
-      rings.push(ring);
-      from = def;
-    }
-    ringIndex = 0;
-    paintRings();
+  function activeRings() {
+    if (state.stage === 1) return bayRings;
+    if (state.stage === 4) return slalomRings;
+    return [];
   }
 
-  function paintRings() {
-    rings.forEach((ring, i) => {
-      const isNext = i === ringIndex;
-      ring.torus.material.emissiveIntensity = ring.passed ? 0.25 : isNext ? 1.9 : 0.55;
-      ring.torus.material.color.set(ring.passed ? 0x7fd08a : 0xffa64d);
-      ring.torus.material.emissive.set(ring.passed ? 0x3f9e4d : 0xff8a2a);
-      ring.disc.material.opacity = ring.passed ? 0.03 : isNext ? 0.13 : 0.05;
-      ring.pillarHolder.visible = isNext && !ring.passed;
-    });
-  }
-
-  function setStage(next, bannerSub) {
-    stage = next;
-    const def = STAGES[stage];
-    if (def) hooks.banner(def.title, bannerSub ?? def.hint);
-    if (def?.id === 'rings') layRings(RING_RUN, { x: 0, z: 0 });
-    if (def?.id === 'slalom') layRings(SLALOM, { x: RUNWAYS[1].x, z: RUNWAYS[1].z });
-    if (def?.id === 'drop' || def?.id === 'land-far' || def?.id === 'land-home') {
-      layRings([], { x: 0, z: 0 });
-    }
-    if (def?.id === 'drop' && !mailAboard) {
-      mailAboard = true; // a spare crate was strapped in, just in case
-      hooks.toast('A spare mail crate is aboard');
-    }
-  }
-
-  function reset() {
-    score = 0;
-    mailAboard = true;
-    crateState = null;
-    crate.group.visible = false;
-    finished = false;
-    elapsed = 0;
-    landings = [];
-    setStage(0);
-  }
-
-  function objective() {
-    const def = STAGES[stage];
-    if (!def || finished) return null;
-    switch (def.id) {
-      case 'takeoff': return { x: 240, y: 60, z: 0, label: 'Take off east' };
-      case 'rings':
-      case 'slalom': {
-        const ring = rings[ringIndex];
-        return ring ? { x: ring.def.x, y: ring.def.y, z: ring.def.z, label: `Ring ${ringIndex + 1}/${rings.length}` } : null;
-      }
-      case 'drop': return { x: DROP_RAFT.x, y: 4, z: DROP_RAFT.z, label: 'Mail raft' };
-      case 'land-far': return { x: RUNWAYS[1].x, y: RUNWAYS[1].elev + 4, z: RUNWAYS[1].z, label: 'Gull Rock strip' };
-      case 'land-home': return { x: RUNWAYS[0].x, y: RUNWAYS[0].elev + 4, z: RUNWAYS[0].z, label: 'Kestrel Field' };
-      default: return null;
-    }
-  }
-
-  function dropCrate(flight) {
-    if (!mailAboard || flight.state.onGround) return false;
-    mailAboard = false;
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(flight.state.quaternion);
-    crateState = {
-      pos: flight.state.position.clone().add(new THREE.Vector3(0, -2.6, 0)),
-      vel: forward.multiplyScalar(flight.state.speed),
-      chuteOut: false,
-      age: 0,
-      settled: false,
-    };
-    crate.group.visible = true;
-    crate.chute.visible = false;
-    crate.group.position.copy(crateState.pos);
-    hooks.sound('dropWhistle');
-    return true;
-  }
-
-  function settleCrate() {
-    const dx = crateState.pos.x - DROP_RAFT.x;
-    const dz = crateState.pos.z - DROP_RAFT.z;
-    const dist = Math.hypot(dx, dz);
-    let points, verdict;
-    if (dist < 7) { points = 400; verdict = 'Bullseye! The raft crew are cheering.'; }
-    else if (dist < 14) { points = 300; verdict = 'On the raft. Letters dry, mostly.'; }
-    else if (dist < 28) { points = 180; verdict = 'Close enough to fish out.'; }
-    else if (dist < 50) { points = 80; verdict = 'A wet delivery, but a delivery.'; }
-    else { points = 20; verdict = 'Somewhere in the bay. The fish get postcards.'; }
-    score += points;
-    hooks.banner(`Mail away — ${Math.round(dist)} m`, `${verdict} +${points}`);
-    hooks.sound(dist < 28 ? 'ringChime' : 'splash');
-    if (STAGES[stage]?.id === 'drop') {
-      setTimeout(() => { if (!finished) setStage(stage + 1); }, 2600);
-    }
-  }
-
-  function updateCrate(dt) {
-    if (!crateState || crateState.settled) return;
-    crateState.age += dt;
-    if (crateState.age > 0.55 && !crateState.chuteOut) {
-      crateState.chuteOut = true;
-      crate.chute.visible = true;
-    }
-    const vel = crateState.vel;
-    vel.y -= 9.81 * dt;
-    if (crateState.chuteOut) {
-      vel.y = Math.max(vel.y, -6.2);
-      vel.x += (2.2 - vel.x) * dt * 0.7; // drift with the breeze
-      vel.z += (0.9 - vel.z) * dt * 0.7;
-    } else {
-      vel.multiplyScalar(1 - dt * 0.12);
-    }
-    crateState.pos.addScaledVector(vel, dt);
-    crate.group.position.copy(crateState.pos);
-    crate.group.rotation.y += dt * (crateState.chuteOut ? 0.5 : 2.4);
-    crate.group.rotation.z = Math.sin(crateState.age * 2.2) * (crateState.chuteOut ? 0.16 : 0.5);
-    if (crateState.pos.y <= WATER_LEVEL + 0.8) {
-      crateState.pos.y = WATER_LEVEL + 0.45;
-      crate.group.position.y = crateState.pos.y;
-      crateState.settled = true;
-      settleCrate();
-    }
-  }
-
-  function checkRings(flight) {
-    const ring = rings[ringIndex];
-    if (!ring || ring.passed) return;
-    const pos = flight.state.position;
-    const centre = new THREE.Vector3(ring.def.x, ring.def.y, ring.def.z);
-    const toPlane = pos.clone().sub(centre);
-    const side = Math.sign(toPlane.dot(ring.normal)) || ring.prevSide;
-    if (ring.prevSide !== 0 && side !== ring.prevSide) {
-      const inPlane = toPlane.clone().addScaledVector(ring.normal, -toPlane.dot(ring.normal));
-      const dist = inPlane.length();
-      if (dist <= ring.def.r) {
-        ring.passed = true;
-        const centreBonus = dist < ring.def.r * 0.38;
-        const points = centreBonus ? 220 : 150;
-        score += points;
-        hooks.sound('ringChime');
-        hooks.toast(centreBonus ? `Dead centre! +${points}` : `Through the ring +${points}`);
-        ringIndex++;
-        paintRings();
-        if (ringIndex >= rings.length) {
-          setTimeout(() => { if (!finished) setStage(stage + 1); }, 1400);
-        }
-      } else if (dist <= ring.def.r + 3.6) {
-        ring.passed = true;
-        flight.state.damage = Math.min(1, flight.state.damage + 0.06);
-        score += 60;
-        hooks.sound('touchdown', 'hard');
-        hooks.toast('Clipped the ring! +60, and a dent to show for it');
-        ringIndex++;
-        paintRings();
-        if (ringIndex >= rings.length) {
-          setTimeout(() => { if (!finished) setStage(stage + 1); }, 1400);
-        }
-      }
-    }
-    ring.prevSide = side;
-  }
-
-  // flightEvents come from the flight model step: liftoff, touchdown, crash.
-  function update(dt, flight, flightEvents) {
-    if (finished) return;
-    elapsed += dt;
-    const t = performance.now() / 1000;
-    rings.forEach((ring, i) => {
-      if (i === ringIndex && !ring.passed) {
-        const pulse = 1 + Math.sin(t * 3.2) * 0.035;
-        ring.group.scale.setScalar(pulse);
+  function refreshRingLooks(t) {
+    const rings = activeRings();
+    [...bayRings, ...slalomRings].forEach((ring) => {
+      const idx = rings.indexOf(ring);
+      const isNext = idx === state.ringIndex;
+      const done = idx >= 0 && idx < state.ringIndex;
+      ring.group.visible = idx >= 0 && !done;
+      if (isNext) {
+        const pulse = 0.85 + Math.sin(t * 5) * 0.35;
+        ring.torus.material.emissiveIntensity = pulse;
+        ring.disc.material.opacity = 0.13 + Math.sin(t * 5) * 0.05;
+        const s = 1 + Math.sin(t * 5) * 0.015;
+        ring.group.scale.setScalar(s);
       } else {
+        ring.torus.material.emissiveIntensity = 0.35;
+        ring.disc.material.opacity = 0.05;
         ring.group.scale.setScalar(1);
       }
     });
-    updateCrate(dt);
-    const def = STAGES[stage];
-    if (!def) return;
+  }
 
-    for (const ev of flightEvents) {
-      if (ev.type === 'liftoff' && def.id === 'takeoff') {
-        score += 100;
-        hooks.toast('Airborne! +100');
-        setTimeout(() => { if (!finished) setStage(1); }, 1200);
-      }
-      if (ev.type === 'touchdown') {
-        landings.push(ev.quality);
-        const bonus = { smooth: 200, firm: 110, hard: 40 }[ev.quality] ?? 0;
-        if (bonus && ev.runway) {
-          score += bonus;
-          hooks.toast(`${ev.quality[0].toUpperCase() + ev.quality.slice(1)} landing +${bonus}`);
-        }
-      }
+  function advance(events, banner) {
+    state.stage++;
+    state.ringIndex = 0;
+    state.prevSide = null;
+    if (state.stage === 2 && !state.mailAboard) {
+      // Dropped early? The harbour master keeps a spare crate aboard.
+      state.mailAboard = true;
+      events.push({ type: 'toast', text: 'Spare crate aboard — mind the raft this time' });
     }
-
-    if (def.id === 'rings' || def.id === 'slalom') checkRings(flight);
-
-    // Landing stages complete once she has rolled to a near stop on the strip.
-    const wantRunway = def.id === 'land-far' ? RUNWAYS[1] : def.id === 'land-home' ? RUNWAYS[0] : null;
-    if (wantRunway && flight.state.onGround && flight.state.speed < 4
-        && flight.runwayUnder() === wantRunway) {
-      if (def.id === 'land-far') {
-        flight.state.fuel = 1;
-        flight.state.damage = Math.max(0, flight.state.damage - 0.55);
-        mailAboard = true;
-        score += 300;
-        hooks.banner('Gull Rock', 'Refuelled, patched up, fresh mail aboard. +300');
-        hooks.sound('ringChime');
-        setTimeout(() => { if (!finished) setStage(stage + 1); }, 2800);
-        stage = -1; // hold while the banner shows; setStage resumes the chain
-        setTimeout(() => { if (stage === -1) stage = 4; }, 2900);
-      } else {
-        finished = true;
-        const timeBonus = Math.max(0, Math.round(900 - elapsed * 1.6));
-        score += 300 + timeBonus;
-        hooks.finish({ score, elapsed, landings, timeBonus });
-      }
+    if (banner && STAGES[state.stage]) {
+      events.push({
+        type: 'banner',
+        title: STAGES[state.stage].title,
+        objective: STAGES[state.stage].objective,
+      });
     }
   }
 
-  function grade() {
-    if (score >= 2600) return 'S — Postmaster of the dawn';
-    if (score >= 2150) return 'A — First-class flying';
-    if (score >= 1650) return 'B — The letters all arrived';
-    if (score >= 1100) return 'C — A morning\'s work, done';
-    return 'D — The kettle\'s on, try again';
+  function checkRing(s, events) {
+    const rings = activeRings();
+    const ring = rings[state.ringIndex];
+    if (!ring) return;
+    const normal = new THREE.Vector3(0, 0, 1)
+      .applyQuaternion(ring.group.quaternion);
+    const toPlane = new THREE.Vector3(
+      s.pos.x - ring.centre.x, s.pos.y - ring.centre.y, s.pos.z - ring.centre.z);
+    const side = toPlane.dot(normal);
+    const radial = toPlane.clone().addScaledVector(normal, -side).length();
+    if (state.prevSide !== null && Math.sign(side) !== Math.sign(state.prevSide)
+        && Math.abs(side) < 30) {
+      if (radial <= RING_RADIUS) {
+        const centre = radial <= 5;
+        const points = centre ? 220 : 150;
+        state.score += points;
+        events.push({
+          type: 'ring', centre, points,
+          x: ring.centre.x, y: ring.centre.y, z: ring.centre.z,
+        });
+        events.push({
+          type: 'toast',
+          text: centre ? `Dead centre! +${points}` : `Through the ring +${points}`,
+        });
+        state.ringIndex++;
+        state.prevSide = null;
+        if (state.ringIndex >= rings.length) advance(events, true);
+        return;
+      }
+      if (radial <= RING_RADIUS + 3.2) {
+        // Clipped the rim: points, but the airframe remembers it.
+        state.score += 60;
+        s.airframe = Math.max(0, s.airframe - 0.08);
+        events.push({ type: 'ring-clip', points: 60 });
+        events.push({ type: 'toast', text: 'Clipped the rim! +60, and a dent' });
+        state.ringIndex++;
+        state.prevSide = null;
+        if (state.ringIndex >= rings.length) advance(events, true);
+        return;
+      }
+    }
+    state.prevSide = side;
+  }
+
+  function updateCrate(dt, events) {
+    const c = state.crateFalling;
+    if (!c) return;
+    c.vel.y = Math.max(c.vel.y - 9.81 * dt, -7.5); // parachute terminal sink
+    c.vel.x *= 1 - dt * 0.7;
+    c.vel.z *= 1 - dt * 0.7;
+    c.pos.x += c.vel.x * dt;
+    c.pos.y += c.vel.y * dt;
+    c.pos.z += c.vel.z * dt;
+    crate.position.set(c.pos.x, c.pos.y, c.pos.z);
+    crate.rotation.y += dt * 0.4;
+    crate.rotation.z = Math.sin(state.elapsed * 2.2) * 0.14;
+    const deckY = 2.4;
+    const groundY = Math.max(groundHeight(c.pos.x, c.pos.z), 0.6);
+    const distToRaft = Math.hypot(c.pos.x - DROP_RAFT.x, c.pos.z - DROP_RAFT.z);
+    const landingY = distToRaft < 16 ? deckY : groundY;
+    if (c.pos.y <= landingY + 0.8) {
+      c.pos.y = landingY + 0.8;
+      crate.position.y = c.pos.y;
+      let points = 20;
+      if (distToRaft <= 5) points = 400;
+      else if (distToRaft <= 10) points = 300;
+      else if (distToRaft <= 16) points = 180;
+      else if (distToRaft <= 30) points = 80;
+      state.score += points;
+      events.push({ type: 'crate-landed', points, dist: distToRaft });
+      events.push({
+        type: 'toast',
+        text: points >= 300
+          ? `Bullseye delivery! +${points}`
+          : `Mail delivered, ${distToRaft.toFixed(0)} m off. +${points}`,
+      });
+      state.crateFalling = null;
+      if (state.stage === 2) advance(events, true);
+    }
   }
 
   return {
-    reset, update, dropCrate, objective, grade,
-    get score() { return score; },
-    get stage() { return STAGES[stage] ?? null; },
-    get stageIndex() { return stage; },
-    get mailAboard() { return mailAboard; },
-    get finished() { return finished; },
-    get elapsed() { return elapsed; },
-    // For screenshot poses: jump the chain without playing it.
-    poseStage(id) {
-      const idx = STAGES.findIndex((s) => s.id === id);
-      if (idx >= 0) setStage(idx);
+    state,
+    stages: STAGES,
+    get stageInfo() { return STAGES[state.stage] || null; },
+    target() {
+      const info = STAGES[state.stage];
+      return info ? info.target() : null;
     },
-    poseStats(scoreValue, elapsedValue) {
-      score = scoreValue;
-      elapsed = elapsedValue;
+    reset() {
+      state.stage = 0;
+      state.score = 0;
+      state.elapsed = 0;
+      state.ringIndex = 0;
+      state.mailAboard = true;
+      state.crateFalling = null;
+      state.finished = false;
+      state.grade = null;
+      state.timeBonus = 0;
+      state.prevSide = null;
+      crate.visible = false;
+    },
+    dropCrate(s, events) {
+      if (!state.mailAboard || state.crateFalling || s.onGround) return false;
+      state.mailAboard = false;
+      const forward = {
+        x: Math.sin(s.heading) * s.speed,
+        z: -Math.cos(s.heading) * s.speed,
+      };
+      state.crateFalling = {
+        pos: { x: s.pos.x, y: s.pos.y - 1.6, z: s.pos.z },
+        vel: { x: forward.x * 0.92, y: s.vy - 1, z: forward.z * 0.92 },
+      };
+      crate.visible = true;
+      crate.position.set(s.pos.x, s.pos.y - 1.6, s.pos.z);
+      events.push({ type: 'crate-dropped' });
+      return true;
+    },
+    // Feed flight-model events + state each frame; returns mission events.
+    update(s, flightEvents, dt, t) {
+      const events = [];
+      if (!state.finished) state.elapsed += dt;
+      refreshRingLooks(t);
+      updateCrate(dt, events);
+      for (const e of flightEvents) {
+        if (e.type === 'liftoff' && state.stage === 0) {
+          state.score += 100;
+          events.push({ type: 'toast', text: 'Wheels up! +100' });
+          advance(events, true);
+        }
+        if (e.type === 'touchdown' && e.onRunway) {
+          const bonus = e.quality === 'smooth' ? 200
+            : e.quality === 'firm' ? 110 : 40;
+          state.score += bonus;
+          events.push({
+            type: 'toast',
+            text: `${e.quality[0].toUpperCase() + e.quality.slice(1)} landing +${bonus}`,
+          });
+        }
+      }
+      if (state.stage === 1 || state.stage === 4) checkRing(s, events);
+      // Arrival stages complete once stopped on the right strip.
+      if (s.onGround && s.speed < 1.5 && !s.crashed) {
+        if (state.stage === 3) {
+          const rw = RUNWAYS[1];
+          if (Math.hypot(s.pos.x - rw.x, s.pos.z - rw.z) < rw.length / 2 + 20) {
+            state.score += 300;
+            s.fuel = 1;
+            s.airframe = Math.min(1, s.airframe + 0.45);
+            s.engineOn = true;
+            state.mailAboard = true;
+            events.push({ type: 'refuel' });
+            events.push({
+              type: 'toast',
+              text: 'Gull Rock: refuelled, patched, fresh mail aboard +300',
+            });
+            advance(events, true);
+          }
+        } else if (state.stage === 5) {
+          const rw = RUNWAYS[0];
+          if (Math.hypot(s.pos.x - rw.x, s.pos.z - rw.z) < rw.length / 2 + 20) {
+            state.timeBonus = Math.max(0, Math.round((540 - state.elapsed) * 2));
+            state.timeBonus = Math.min(state.timeBonus, 600);
+            state.score += state.timeBonus;
+            state.finished = true;
+            state.grade = state.score >= 2600 ? 'S'
+              : state.score >= 2200 ? 'A'
+              : state.score >= 1700 ? 'B'
+              : state.score >= 1200 ? 'C' : 'D';
+            events.push({ type: 'finished' });
+          }
+        }
+      }
+      return events;
     },
   };
 }

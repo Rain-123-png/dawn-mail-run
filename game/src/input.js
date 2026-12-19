@@ -1,71 +1,83 @@
-// input.js — keyboard and mouse controls. Arrow keys (or mouse position)
-// pitch and roll, W/S work the throttle, A/D the rudder. One-shot keys
-// (drop crate, camera, pause...) are reported through a callback queue.
-export function createInput(canvas, onAction) {
-  const keys = new Set();
-  const mouse = { active: false, x: 0, y: 0, seenAt: -1e9 };
-  let usingMouse = false;
+// input.js — keyboard and mouse pilot controls.
+//
+// Arrows or mouse steer (pull back / mouse low = nose up, like a stick),
+// W/S work the throttle, A/D rudder, Space drops the mail crate, C swaps
+// camera, R restarts the sortie, P pauses, M mutes. One-shot actions are
+// reported as flags the game loop consumes and clears.
 
-  const ACTION_KEYS = {
-    Space: 'drop', KeyC: 'camera', KeyR: 'restart', KeyP: 'pause',
-    KeyM: 'mute', Enter: 'confirm', KeyH: 'help',
+export function createInput(target) {
+  const keys = new Set();
+  const state = {
+    pitch: 0,
+    roll: 0,
+    rudder: 0,
+    throttleDelta: 0,
+    brake: false,
+    dropPressed: false,
+    cameraPressed: false,
+    restartPressed: false,
+    pausePressed: false,
+    mutePressed: false,
+    startPressed: false,
+    anyGesture: false,
+  };
+  let mouseX = 0;
+  let mouseY = 0;
+  let mouseSeenAt = -Infinity;
+
+  target.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    keys.add(e.code);
+    state.anyGesture = true;
+    if (e.code === 'Space') { state.dropPressed = true; e.preventDefault(); }
+    if (e.code === 'KeyC') state.cameraPressed = true;
+    if (e.code === 'KeyR') state.restartPressed = true;
+    if (e.code === 'KeyP' || e.code === 'Escape') state.pausePressed = true;
+    if (e.code === 'KeyM') state.mutePressed = true;
+    if (e.code === 'Enter') state.startPressed = true;
+    if (e.code.startsWith('Arrow')) e.preventDefault();
+  });
+  target.addEventListener('keyup', (e) => keys.delete(e.code));
+  target.addEventListener('pointermove', (e) => {
+    const r = target.getBoundingClientRect();
+    mouseX = ((e.clientX - r.left) / r.width) * 2 - 1;
+    mouseY = ((e.clientY - r.top) / r.height) * 2 - 1;
+    mouseSeenAt = performance.now();
+  });
+  target.addEventListener('pointerdown', () => {
+    state.anyGesture = true;
+    state.startPressed = true;
+  });
+
+  const clamp = (v) => Math.max(-1, Math.min(1, v));
+  const dead = (v) => (Math.abs(v) < 0.09 ? 0 : v);
+
+  // Recompute the continuous axes once per frame.
+  state.update = () => {
+    const keyPitch = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
+    const keyRoll = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+    const mouseFresh = performance.now() - mouseSeenAt < 5000;
+    // Mouse low on screen = stick pulled back = nose up.
+    const mousePitch = mouseFresh ? dead(clamp(mouseY * 1.7)) : 0;
+    const mouseRoll = mouseFresh ? dead(clamp(mouseX * 1.7)) : 0;
+    state.pitch = keyPitch !== 0 ? keyPitch : mousePitch;
+    state.roll = keyRoll !== 0 ? keyRoll : mouseRoll;
+    state.rudder = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+    state.throttleDelta =
+      ((keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0)) * 0.55;
+    state.brake = keys.has('KeyB') || keys.has('ShiftLeft') || keys.has('ShiftRight');
+    return state;
   };
 
-  window.addEventListener('keydown', (ev) => {
-    if (ev.code === 'Space' || ev.code.startsWith('Arrow')) ev.preventDefault();
-    if (!ev.repeat && ACTION_KEYS[ev.code]) onAction(ACTION_KEYS[ev.code]);
-    keys.add(ev.code);
-    if (ev.code.startsWith('Arrow')) usingMouse = false;
-  });
-  window.addEventListener('keyup', (ev) => keys.delete(ev.code));
-  window.addEventListener('blur', () => keys.clear());
+  // Clear one-shot flags after the loop has read them.
+  state.consume = () => {
+    state.dropPressed = false;
+    state.cameraPressed = false;
+    state.restartPressed = false;
+    state.pausePressed = false;
+    state.mutePressed = false;
+    state.startPressed = false;
+  };
 
-  canvas.addEventListener('pointermove', (ev) => {
-    mouse.x = (ev.clientX / window.innerWidth) * 2 - 1;
-    mouse.y = (ev.clientY / window.innerHeight) * 2 - 1;
-    mouse.seenAt = performance.now();
-    usingMouse = true;
-  });
-  canvas.addEventListener('pointerdown', () => onAction('pointer'));
-
-  // Smoothed control positions so the plane answers firmly, not twitchily.
-  const smooth = { pitch: 0, roll: 0, yaw: 0 };
-
-  function read(dt) {
-    let pitch = 0, roll = 0, yaw = 0;
-    if (keys.has('ArrowUp')) pitch -= 1;    // push: nose down
-    if (keys.has('ArrowDown')) pitch += 1;  // pull: nose up
-    if (keys.has('ArrowLeft')) roll -= 1;
-    if (keys.has('ArrowRight')) roll += 1;
-    if (keys.has('KeyA')) yaw -= 1;
-    if (keys.has('KeyD')) yaw += 1;
-
-    const mouseFresh = usingMouse && performance.now() - mouse.seenAt < 4000;
-    if (mouseFresh && pitch === 0 && roll === 0) {
-      const dead = 0.07;
-      const mx = Math.abs(mouse.x) < dead ? 0 : mouse.x;
-      const my = Math.abs(mouse.y) < dead ? 0 : mouse.y;
-      roll = Math.max(-1, Math.min(1, mx * 1.5));
-      pitch = Math.max(-1, Math.min(1, my * 1.5)); // mouse down = pull back
-    }
-
-    const rate = Math.min(1, dt * 7);
-    smooth.pitch += (pitch - smooth.pitch) * rate;
-    smooth.roll += (roll - smooth.roll) * rate;
-    smooth.yaw += (yaw - smooth.yaw) * rate;
-
-    let throttleDelta = 0;
-    if (keys.has('KeyW') || keys.has('ShiftLeft') || keys.has('ShiftRight')) throttleDelta += 0.55;
-    if (keys.has('KeyS') || keys.has('ControlLeft') || keys.has('ControlRight')) throttleDelta -= 0.55;
-
-    return {
-      pitch: smooth.pitch,
-      roll: smooth.roll,
-      yaw: smooth.yaw,
-      throttleDelta,
-      brake: keys.has('KeyB') || (keys.has('KeyS') && throttleDelta < 0),
-    };
-  }
-
-  return { read, keys };
+  return state;
 }
