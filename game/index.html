@@ -3,52 +3,58 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dawn Mail Run — a little flight game</title>
+<title>Dawn Mail Run — a dawn archipelago mail-flight game</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%23f2a65a'/%3E%3Cpath d='M8 58 L92 42 L58 56 L50 72 L44 58 Z' fill='%232e8f8a'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%E2%9C%88%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
 </head>
 <body>
-<canvas id="scene"></canvas>
+<div id="scene"></div>
 <canvas id="hud"></canvas>
 
-<div id="title" class="overlay">
-  <div class="card">
-    <h1>DAWN&nbsp;MAIL&nbsp;RUN</h1>
-    <p class="tag">One little plane, one sack of letters, and the whole archipelago waking up.
-    Thread the rings, drop the mail, mind your fuel — and bring her home before breakfast.</p>
-    <div class="controls">
-      <div><span>Mouse / Arrow keys</span> pitch &amp; roll</div>
-      <div><span>W / S</span> throttle up / down</div>
-      <div><span>A / D</span> rudder</div>
-      <div><span>Space</span> drop the mail crate</div>
-      <div><span>C</span> chase / cockpit camera</div>
-      <div><span>R</span> restart sortie &nbsp;·&nbsp; <span>P</span> pause &nbsp;·&nbsp; <span>M</span> mute</div>
-    </div>
-    <button id="startBtn">Start the engine</button>
-    <p class="fine">Best with keyboard and mouse on a desktop. Sound on, if you like.</p>
-  </div>
+<div id="banner" aria-live="polite">
+  <div class="banner-title"></div>
+  <div class="banner-objective"></div>
 </div>
 
-<div id="banner" class="hidden">
-  <div id="bannerTitle"></div>
-  <div id="bannerSub"></div>
-</div>
-
-<div id="endcard" class="overlay hidden">
-  <div class="card">
-    <h1 id="endTitle">Sortie complete</h1>
-    <p class="tag" id="endText"></p>
-    <div id="endStats"></div>
-    <button id="againBtn">Fly it again</button>
+<section id="title-card" class="card">
+  <p class="eyebrow">The archipelago wakes in twenty minutes</p>
+  <h1>Dawn Mail Run</h1>
+  <p class="pitch">
+    You fly the morning mail in a teal prop plane: thread the glowing rings
+    over the bay, drop the crate on the harbour raft, refuel at Gull Rock,
+    slalom home through the strait and bring her back to Kestrel Field.
+    Mind your fuel, your airframe, and the stall.
+  </p>
+  <div class="controls">
+    <div><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or mouse<span>pitch &amp; roll</span></div>
+    <div><kbd>W</kbd><kbd>S</kbd><span>throttle</span></div>
+    <div><kbd>A</kbd><kbd>D</kbd><span>rudder</span></div>
+    <div><kbd>Space</kbd><span>drop mail crate</span></div>
+    <div><kbd>B</kbd><span>brake</span></div>
+    <div><kbd>C</kbd><span>cockpit / chase camera</span></div>
+    <div><kbd>P</kbd><span>pause</span></div>
+    <div><kbd>R</kbd><span>restart sortie</span></div>
+    <div><kbd>M</kbd><span>mute</span></div>
   </div>
-</div>
+  <button id="start-button" type="button">Start the mail run</button>
+  <p class="hint">Pull back (↓ or mouse low) to climb, like a real stick.
+    Rotate at 55 knots, stall at 45 — the horn will tell you.</p>
+</section>
 
-<div id="paused" class="overlay hidden">
-  <div class="card slim">
-    <h1>Paused</h1>
-    <p class="tag">The kettle is on. Press P to keep flying.</p>
-  </div>
-</div>
+<section id="pause-card" class="card small">
+  <h2>Paused</h2>
+  <p>The dawn waits for no pilot, but it will wait for you.<br>Press <kbd>P</kbd> to fly on.</p>
+</section>
+
+<section id="end-card" class="card small">
+  <h2 class="end-title">Mail delivered!</h2>
+  <p class="end-body"></p>
+  <button id="again-button" type="button">Fly it again</button>
+  <p class="hint">or press <kbd>R</kbd></p>
+</section>
 
 <script type="module" src="src/main.js"></script>
 </body>
