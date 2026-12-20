@@ -12,7 +12,7 @@ import { knots, feetAboveSea, headingDegrees } from './flight-model.js';
 const std = (color, opts = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0.05, ...opts });
 
-const TEAL = 0x2e8f8a;
+const TEAL = 0x37a89f;
 const CREAM = 0xf3e5c8;
 const DARK = 0x33404a;
 
@@ -223,10 +223,10 @@ function buildLights() {
 function gaugeFace(g, x, y, r, label) {
   g.beginPath();
   g.arc(x, y, r, 0, Math.PI * 2);
-  g.fillStyle = '#141a20';
+  g.fillStyle = '#0d1218';
   g.fill();
-  g.lineWidth = 3;
-  g.strokeStyle = '#c8b490';
+  g.lineWidth = 5;
+  g.strokeStyle = '#e6cf9e';
   g.stroke();
   g.fillStyle = '#e8dcc0';
   g.font = `bold ${Math.max(11, r * 0.3)}px sans-serif`;
@@ -250,9 +250,9 @@ function needle(g, x, y, r, angle, colour = '#ffd98a') {
 function drawPanel(g, s) {
   const W = 640;
   const H = 320;
-  g.fillStyle = '#232c34';
+  g.fillStyle = '#1b232c';
   g.fillRect(0, 0, W, H);
-  g.fillStyle = '#2c3742';
+  g.fillStyle = '#33414e';
   g.fillRect(0, 0, W, 34);
   g.fillStyle = '#ffd98a';
   g.font = 'bold 20px sans-serif';
@@ -380,24 +380,39 @@ function buildCockpit() {
   const panelCtx = panelCanvas.getContext('2d');
   const panelTex = new THREE.CanvasTexture(panelCanvas);
   panelTex.colorSpace = THREE.SRGBColorSpace;
+  // Panel sits close and high so the six-pack fills the lower frame;
+  // the glareshield caps it and a low, narrow cowling runs to the nose
+  // (the fuselage body itself is hidden in cockpit view, see update()).
   const panel = new THREE.Mesh(
-    new THREE.BoxGeometry(1.55, 0.78, 0.09),
+    new THREE.BoxGeometry(1.9, 0.95, 0.09),
     [std(DARK), std(DARK), std(DARK), std(DARK),
      new THREE.MeshBasicMaterial({ map: panelTex }), std(DARK)]);
-  panel.position.set(0, -0.14, -1.88);
-  panel.rotation.x = 0.08;
+  panel.position.set(0, 0.18, -1.85);
+  panel.rotation.x = 0.13;
   group.add(panel);
-  const glareshield = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.06, 0.34), std(0x1e262e));
-  glareshield.position.set(0, 0.28, -1.84);
+  const glareshield = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.06, 0.3), std(0x1e262e));
+  glareshield.position.set(0, 0.7, -1.72);
+  glareshield.rotation.x = 0.13;
   group.add(glareshield);
+  // Tapered cowling: a squashed, stretched half-capsule whose top line
+  // stays well below the panel top, so runway and sky read over it.
+  const cowling = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.9, 4, 12), std(TEAL));
+  cowling.rotation.x = Math.PI / 2;
+  cowling.scale.set(1, 1, 0.62);
+  cowling.position.set(0, 0.08, -2.75);
+  group.add(cowling);
+  const cowlingStripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 1.2), std(CREAM));
+  cowlingStripe.position.set(0, 0.34, -2.9);
+  cowlingStripe.rotation.x = 0.045;
+  group.add(cowlingStripe);
   // Windscreen pillars and roof frame the dawn.
   for (const side of [-1, 1]) {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.4, 0.07), std(DARK));
-    pillar.position.set(side * 1.12, 0.82, -1.7);
-    pillar.rotation.x = 0.3;
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1.5, 0.055), std(DARK));
+    pillar.position.set(side * 1.45, 0.85, -1.75);
+    pillar.rotation.x = 0.24;
     group.add(pillar);
-    const sideFrame = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 2.0), std(DARK));
-    sideFrame.position.set(side * 1.12, 1.52, -0.55);
+    const sideFrame = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 2.0), std(DARK));
+    sideFrame.position.set(side * 1.45, 1.56, -0.55);
     group.add(sideFrame);
     const cabane = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.05, 6), std(DARK));
     cabane.position.set(side * 0.62, 1.3, -0.85);
@@ -415,8 +430,8 @@ function buildCockpit() {
   const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.045, 8, 20), std(0x1e262e));
   wheel.scale.set(1.25, 0.82, 1);
   yoke.add(column, wheel);
-  yoke.position.set(0, -0.2, -1.18);
-  yoke.scale.setScalar(0.88);
+  yoke.position.set(-0.32, -0.3, -1.12);
+  yoke.scale.setScalar(0.8);
   group.add(yoke);
   // Throttle lever on the centre pedestal.
   const pedestal = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.5, 0.9), std(DARK));
@@ -431,13 +446,14 @@ function buildCockpit() {
   lever.position.set(0, -0.4, -0.95);
   group.add(lever);
   group.visible = false;
-  return { group, panelCtx, panelTex, yoke, lever };
+  return { group, panelCtx, panelTex, yoke, lever, roof };
 }
 
 export function buildAircraft(scene) {
   const group = new THREE.Group();
   group.rotation.order = 'YXZ';
-  group.add(buildFuselage());
+  const body = buildFuselage();
+  group.add(body);
   const wing = buildWing();
   group.add(wing.group);
   const tail = buildTail();
@@ -475,11 +491,17 @@ export function buildAircraft(scene) {
       lights.beacon.material.color.setHex(
         Math.sin(t * 6.5) > 0.55 ? 0xff3333 : 0x661111);
       cockpit.group.visible = cockpitView;
+      // The lathe body would fill the windscreen from the pilot's eye;
+      // the cockpit group carries its own low cowling instead. The wing
+      // and roof overhead are likewise out of the pilot's sightline.
+      body.visible = !cockpitView;
+      wing.group.visible = !cockpitView;
+      cockpit.roof.visible = !cockpitView;
       if (cockpitView) {
         drawPanel(cockpit.panelCtx, s);
         cockpit.panelTex.needsUpdate = true;
         cockpit.yoke.rotation.z = -input.roll * 0.85;
-        cockpit.yoke.position.z = -1.18 + input.pitch * 0.13;
+        cockpit.yoke.position.z = -1.12 + input.pitch * 0.13;
         cockpit.lever.rotation.x = 0.55 - s.throttle * 1.05;
       }
     },

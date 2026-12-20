@@ -189,8 +189,9 @@ function updateCamera(dt, t, snap = false) {
   if (cameraMode === 'cockpit') {
     if (camera.fov !== 68) { camera.fov = 68; camera.updateProjectionMatrix(); }
     aircraft.group.updateMatrixWorld();
-    const eye = aircraft.group.localToWorld(new THREE.Vector3(0, 0.86, -0.12));
-    const look = aircraft.group.localToWorld(new THREE.Vector3(0, 0.66, -12));
+    // Left seat, high enough to read the panel and see over the cowling.
+    const eye = aircraft.group.localToWorld(new THREE.Vector3(-0.38, 1.04, -0.02));
+    const look = aircraft.group.localToWorld(new THREE.Vector3(-0.02, 0.32, -12));
     camera.position.copy(eye);
     camera.up.set(0, 1, 0).applyQuaternion(aircraft.group.quaternion);
     camera.lookAt(look);
@@ -198,10 +199,12 @@ function updateCamera(dt, t, snap = false) {
   }
   if (camera.fov !== 62) { camera.fov = 62; camera.updateProjectionMatrix(); }
   camera.up.set(0, 1, 0);
-  const back = 17.5;
+  // The cover pose flies a tighter chase so the plane and ring read large.
+  const cover = poseName === 'cover';
+  const back = cover ? 12.5 : 17.5;
   const desired = new THREE.Vector3(
     p.x - Math.sin(flight.heading) * back,
-    p.y + 5.4 - flight.pitch * 6,
+    p.y + (cover ? 3.4 : 5.4) - flight.pitch * 6,
     p.z + Math.cos(flight.heading) * back,
   );
   // Never let the chase camera sink into a hillside.
@@ -209,10 +212,11 @@ function updateCamera(dt, t, snap = false) {
   if (snap) chasePos.copy(desired);
   else chasePos.lerp(desired, 1 - Math.exp(-dt * 3.4));
   camera.position.copy(chasePos);
+  const ahead = cover ? 15 : 24;
   camera.lookAt(
-    p.x + Math.sin(flight.heading) * 24,
-    p.y + 1.6 + flight.pitch * 10,
-    p.z - Math.cos(flight.heading) * 24,
+    p.x + Math.sin(flight.heading) * ahead,
+    p.y + (cover ? 1.1 : 1.6) + flight.pitch * 10,
+    p.z - Math.cos(flight.heading) * ahead,
   );
 }
 
@@ -245,8 +249,10 @@ function applyPose(name) {
   const ms = missions.state;
   if (name === 'cover') {
     ms.stage = 1; ms.score = 320; ms.elapsed = 96;
-    Object.assign(s.pos, { x: 168, y: 94, z: -2 });
-    s.heading = 0.82; s.pitch = 0.047; s.bank = 0.5;
+    // ~110 m short of ring 1 (285, 98, -118), banked toward it, harbour
+    // town and lighthouse beyond.
+    Object.assign(s.pos, { x: 208, y: 93, z: -40 });
+    s.heading = 0.79; s.pitch = 0.055; s.bank = 0.52;
     s.speed = 49; s.throttle = 0.72; s.vy = 2.3; s.onGround = false;
     s.fuel = 0.88;
     cameraMode = 'chase';

@@ -22,16 +22,24 @@ const RING_RADIUS = 14;
 function buildRing(pos, nextPos) {
   const group = new THREE.Group();
   const torus = new THREE.Mesh(
-    new THREE.TorusGeometry(RING_RADIUS, 0.75, 10, 40),
+    new THREE.TorusGeometry(RING_RADIUS, 0.8, 10, 40),
     new THREE.MeshStandardMaterial({
-      color: 0xe8a13a, emissive: 0xcc7714, emissiveIntensity: 0.9,
+      color: 0xf2b04a, emissive: 0xe08a1a, emissiveIntensity: 1.35,
       roughness: 0.4,
     }));
   torus.castShadow = true;
+  // Soft additive halo so the active ring glows against sea and sky.
+  const halo = new THREE.Mesh(
+    new THREE.TorusGeometry(RING_RADIUS, 2.1, 10, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xffb84d, transparent: true, opacity: 0.16,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+  group.add(halo);
   const disc = new THREE.Mesh(
     new THREE.CircleGeometry(RING_RADIUS - 0.6, 32),
     new THREE.MeshBasicMaterial({
-      color: 0xffd98a, transparent: true, opacity: 0.1,
+      color: 0xffd98a, transparent: true, opacity: 0.14,
       side: THREE.DoubleSide, depthWrite: false,
     }));
   // Small marker lights around the rim so the ring reads at distance.

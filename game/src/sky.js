@@ -53,10 +53,10 @@ const SKY_FRAGMENT = /* glsl */ `
 
 function buildClouds() {
   const group = new THREE.Group();
-  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
+  const puffGeo = new THREE.SphereGeometry(1, 14, 10);
   const puffMat = new THREE.MeshStandardMaterial({
-    color: 0xfdf3e6, roughness: 1, flatShading: true,
-    emissive: 0xa06a4c, emissiveIntensity: 0.32,
+    color: 0xfff6e8, roughness: 1, transparent: true, opacity: 0.94,
+    emissive: 0xb57a52, emissiveIntensity: 0.38,
   });
   let seed = 7;
   const rand = () => {
@@ -66,12 +66,18 @@ function buildClouds() {
   const clouds = [];
   for (let i = 0; i < 30; i++) {
     const cloud = new THREE.Group();
-    const puffs = 6 + (rand() * 5 | 0);
+    const puffs = 9 + (rand() * 6 | 0);
     for (let j = 0; j < puffs; j++) {
       const puff = new THREE.Mesh(puffGeo, puffMat);
-      const s = 13 + rand() * 24;
-      puff.scale.set(s * (1.25 + rand() * 0.7), s * 0.58, s);
-      puff.position.set((j - puffs / 2) * s * 0.72, rand() * 9 - 4, rand() * 22 - 11);
+      const s = 11 + rand() * 22;
+      // Rounder, tightly overlapping puffs with a stacked crown read as
+      // dawn cumulus rather than flat-bottomed slabs.
+      puff.scale.set(s * (1.05 + rand() * 0.55), s * (0.68 + rand() * 0.2), s);
+      puff.position.set(
+        (j - puffs / 2) * s * 0.52,
+        rand() * 13 - 5 + Math.max(0, 6 - Math.abs(j - puffs / 2) * 2.2),
+        rand() * 24 - 12,
+      );
       cloud.add(puff);
     }
     cloud.position.set(
@@ -127,9 +133,9 @@ export function buildSky(scene) {
   scene.add(sun);
   scene.add(sun.target);
 
-  const hemi = new THREE.HemisphereLight(0xbfd4f2, 0x9a8668, 1.02);
+  const hemi = new THREE.HemisphereLight(0xcfe0f7, 0xa8906c, 1.2);
   scene.add(hemi);
-  const bounce = new THREE.DirectionalLight(0xffb98a, 0.55); // sea bounce fill
+  const bounce = new THREE.DirectionalLight(0xffc294, 0.85); // sea bounce fill, lifts the plane's shadow side
   bounce.position.set(-500, 200, -350);
   scene.add(bounce);
 
